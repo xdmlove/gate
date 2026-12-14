@@ -66,40 +66,40 @@ DEFAULT_OPTIMAL_API = ""
 # 占位符检测：命中任意一个就认为用户还没配置
 PLACEHOLDER_MARKERS = ("你的", "YOUR_", "YOUR-", "example.com", "yourdomain")
 
-# 20 个三网优选域名（443）+ 10 个高稳 8443 端口变体；运行前由 Runner 直接做真 CF 探活过滤（零 Worker 额度）
+# 优选 Cloudflare IP 与三网优选域名池（已剔除失效域名；运行前由 Runner 做真 CF 探活 + 延迟/下载测速过滤）
 DEFAULT_EDGE_HOSTS = [
-    # 443 优选域名（20 个三网优化核心池）
-    "mfa.gov.ua:443",
+    # 实测 <=200ms 且 >=10Mbps 的纯净 Cloudflare Anycast IP（443）
+    "104.17.110.212:443",
+    "104.19.51.28:443",
+    "172.66.3.60:443",
+    "104.19.39.24:443",
+    "172.67.163.114:443",
+    "104.16.242.111:443",
+    "104.17.140.138:443",
+    "162.159.47.226:443",
+    "172.64.67.34:443",
+    "104.18.42.179:443",
+    "104.19.42.21:443",
+    "104.17.22.40:443",
+    "172.67.163.83:443",
+    "172.66.208.215:443",
+    "104.18.32.7:443",
+    "188.114.97.3:443",
+    "172.64.156.249:443",
+    "104.17.140.48:443",
+    "104.17.137.74:443",
+    "104.18.40.48:443",
+    # 兼容优选域名（443 / 8443）
     "saas.sin.fan:443",
-    "store.ubi.com:443",
-    "openai.com:443",
-    "cf.0sm.com:443",
-    "www.shopify.com:443",
-    "cf.877774.xyz:443",
-    "cdns.doon.eu.org:443",
-    "cdn.664667.xyz:443",
-    "www.nexusmods.com:443",
     "cf.090227.xyz:443",
     "cloudflare.182682.xyz:443",
-    "cf.licdn.top:443",
-    "freeyx.cloudflare88.eu.org:443",
-    "bestcf.onecf.eu.org:443",
-    "icook.tw:443",
     "www.visa.com.sg:443",
-    "www.csgo.com:443",
-    "ip.sb:443",
-    "www.cloudflare-cn.com:443",
-    # 8443 优选域名（与 443 交替分配，降低单端口拥堵与封锁风险）
+    "www.shopify.com:443",
     "saas.sin.fan:8443",
     "cf.090227.xyz:8443",
     "cloudflare.182682.xyz:8443",
-    "cf.877774.xyz:8443",
-    "cf.0sm.com:8443",
-    "openai.com:8443",
-    "www.shopify.com:8443",
     "www.visa.com.sg:8443",
-    "icook.tw:8443",
-    "ip.sb:8443",
+    "www.shopify.com:8443",
 ]
 
 NON_TLS_PORTS = {80, 8080, 8880, 2052, 2082, 2086, 2095}
@@ -381,6 +381,15 @@ class Config:
     edge_probe_timeout: float = 3.5
     probe_edges: bool = True
     merge_mirror: bool = True
+    max_edge_latency_ms: int = 200
+    min_edge_speed_mbps: float = 10.0
+    edge_speed_test: bool = True
+    edge_speed_bytes: int = 3_000_000
+    max_node_ping_ms: int = 200
+    min_node_speed_mbps: float = 10.0
+    max_check_latency_ms: int = 3500
+    tcp_precheck: bool = True
+    tcp_precheck_timeout: float = 2.0
 
     @classmethod
     def load(cls) -> "Config":
@@ -390,6 +399,7 @@ class Config:
             if domain:
                 raw_worker = f"https://{domain}/check?sstp=vpn:vpn@"
         worker_base = normalize_worker_base(raw_worker)
+        is_local_test = _is_loopback_url(worker_base)
 
         static_raw = os.environ.get("HOSTS_ENTRY", "").strip()
         if not static_raw:
@@ -429,6 +439,15 @@ class Config:
             edge_probe_timeout=_env_float("EDGE_PROBE_TIMEOUT", 3.5, minimum=0.5),
             probe_edges=_env_bool("PROBE_EDGES", True),
             merge_mirror=_env_bool("MERGE_MIRROR", True),
+            max_edge_latency_ms=_env_int("MAX_EDGE_LATENCY_MS", 0 if is_local_test else 200, minimum=0),
+            min_edge_speed_mbps=_env_float("MIN_EDGE_SPEED_MBPS", 0.0 if is_local_test else 10.0, minimum=0.0),
+            edge_speed_test=_env_bool("EDGE_SPEED_TEST", not is_local_test),
+            edge_speed_bytes=_env_int("EDGE_SPEED_BYTES", 3_000_000, minimum=100_000),
+            max_node_ping_ms=_env_int("MAX_NODE_PING_MS", 0 if is_local_test else 200, minimum=0),
+            min_node_speed_mbps=_env_float("MIN_NODE_SPEED_MBPS", 0.0 if is_local_test else 10.0, minimum=0.0),
+            max_check_latency_ms=_env_int("MAX_CHECK_LATENCY_MS", 0 if is_local_test else 3500, minimum=0),
+            tcp_precheck=_env_bool("TCP_PRECHECK", not is_local_test),
+            tcp_precheck_timeout=_env_float("TCP_PRECHECK_TIMEOUT", 2.0, minimum=0.5),
         )
 
 
@@ -560,6 +579,7 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
     idx_long = pick("countrylong", default=5)
     idx_short = pick("countryshort", default=6)
     idx_ping = pick("ping")
+    idx_speed = pick("speed")
     idx_score = pick("score")
     idx_config = pick("openvpn_configdata_base64")
     if idx_config is None:
@@ -601,6 +621,7 @@ def parse_csv(text: str) -> list[dict[str, Any]]:
                 "country_short": cell(idx_short),
                 "config_b64": cell(idx_config),
                 "ping": to_int(idx_ping),
+                "speed_bps": to_int(idx_speed),
                 "score": to_int(idx_score),
             }
         )
@@ -645,6 +666,7 @@ def parse_mirror_json(data: Any) -> list[dict[str, Any]]:
                     server.get("openvpn_configdata_base64") or server.get("config_b64") or ""
                 ).strip(),
                 "ping": as_int("ping"),
+                "speed_bps": as_int("speed"),
                 "score": as_int("score"),
             }
         )
@@ -663,6 +685,13 @@ class Node:
     country_code: str
     ping: int | None = None
     score: int | None = None
+    speed_bps: int | None = None
+
+    @property
+    def speed_mbps(self) -> float | None:
+        if self.speed_bps is None:
+            return None
+        return round(self.speed_bps / 1_000_000, 1)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -673,6 +702,8 @@ class Node:
             "country_code": self.country_code,
             "ping": self.ping,
             "score": self.score,
+            "speed_bps": self.speed_bps,
+            "speed_mbps": self.speed_mbps,
         }
 
 
@@ -711,6 +742,7 @@ def to_sstp_nodes(rows: Iterable[dict[str, Any]]) -> list[Node]:
                 country_code=(row.get("country_short") or "").strip().upper(),
                 ping=row.get("ping"),
                 score=row.get("score"),
+                speed_bps=row.get("speed_bps"),
             )
         )
     return nodes
@@ -734,11 +766,51 @@ def dedupe_nodes(nodes: Iterable[Node]) -> list[Node]:
 
 
 def prioritize(nodes: list[Node]) -> list[Node]:
-    """按 Ping 升序、Score 降序预排序，让抽样先测质量更好的节点。"""
+    """按 Ping 升序、速率降序、Score 降序预排序，让抽样先测质量更好的节点。"""
     return sorted(
         nodes,
-        key=lambda n: (n.ping is None, n.ping or 0, -(n.score or 0), n.host),
+        key=lambda n: (n.ping is None, n.ping or 0, -(n.speed_bps or 0), -(n.score or 0), n.host),
     )
+
+
+def filter_sstp_candidates(nodes: list[Node], cfg: Config) -> tuple[list[Node], dict[str, int]]:
+    """根据延迟上限和下载速率下限预淘汰低质 SSTP 候选节点。"""
+    kept: list[Node] = []
+    dropped = {"ping": 0, "speed": 0}
+    for node in nodes:
+        if cfg.max_node_ping_ms > 0 and node.ping is not None and node.ping > cfg.max_node_ping_ms:
+            dropped["ping"] += 1
+            continue
+        if cfg.min_node_speed_mbps > 0 and node.speed_bps is not None:
+            mbps = node.speed_bps / 1_000_000
+            if mbps < cfg.min_node_speed_mbps:
+                dropped["speed"] += 1
+                continue
+        kept.append(node)
+    return kept, dropped
+
+
+def _tcp_reachable(node: Node, timeout: float) -> bool:
+    target = node.ip or node.host
+    try:
+        with socket.create_connection((target, node.port), timeout=timeout):
+            return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def precheck_tcp_nodes(nodes: list[Node], timeout: float = 2.0, concurrency: int = 32) -> list[Node]:
+    """并发探测 SSTP TCP 端口连通性，剔除直连超时节点以节省 Worker 额度。"""
+    if not nodes:
+        return []
+    workers = min(max(1, concurrency), len(nodes))
+    ok_indices: set[int] = set()
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_map = {pool.submit(_tcp_reachable, node, timeout): idx for idx, node in enumerate(nodes)}
+        for fut in as_completed(future_map):
+            if fut.result():
+                ok_indices.add(future_map[fut])
+    return [node for idx, node in enumerate(nodes) if idx in ok_indices]
 
 
 # ---------------------------------------------------------------------------
@@ -1083,8 +1155,148 @@ def probe_edge_hosts(endpoints: list[str], timeout: float) -> list[str]:
     return interleaved
 
 
-def resolve_edge_hosts(cfg: Config, session: requests.Session) -> tuple[list[str], int]:
-    """返回 (可用优选入口列表, 合并去重后的总候选入口数)。"""
+def _probe_http_download(host: str, port: int, req_host: str, path: str, timeout: float) -> float | None:
+    """对指定入口执行单次 HTTPS 下载测速，返回 Mbps（失败返回 None）。"""
+    req = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {req_host}\r\n"
+        f"User-Agent: Mozilla/5.0\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("ascii", errors="ignore")
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            sock.settimeout(timeout)
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with ctx.wrap_socket(sock, server_hostname=req_host) as tls_sock:
+                tls_sock.sendall(req)
+                t0 = time.monotonic()
+                header_buf = b""
+                total_body = 0
+                headers_done = False
+                status_ok = False
+                while True:
+                    chunk = tls_sock.recv(65536)
+                    if not chunk:
+                        break
+                    if not headers_done:
+                        header_buf += chunk
+                        if b"\r\n\r\n" in header_buf:
+                            hdr, rest = header_buf.split(b"\r\n\r\n", 1)
+                            first_line = hdr.splitlines()[0].decode("ascii", "ignore")
+                            status_ok = " 200 " in first_line
+                            if not status_ok:
+                                return None
+                            headers_done = True
+                            total_body += len(rest)
+                    else:
+                        total_body += len(chunk)
+                    if time.monotonic() - t0 > timeout:
+                        break
+                dt = max(0.001, time.monotonic() - t0)
+                if not status_ok or total_body < 100_000:
+                    return None
+                return round((total_body * 8) / (dt * 1_000_000), 2)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def probe_edge_speed(endpoint: str, timeout: float = 6.0, speed_bytes: int = 3_000_000) -> float | None:
+    """对单个优选入口执行下载测速，返回 Mbps。"""
+    host, port = split_host_port(endpoint, 443)
+    if port in NON_TLS_PORTS:
+        return None
+    mbps = _probe_http_download(host, port, "speed.cloudflare.com", f"/__down?bytes={speed_bytes}", timeout)
+    if mbps is None:
+        mbps = _probe_http_download(
+            host,
+            port,
+            "cdnjs.cloudflare.com",
+            "/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs",
+            timeout,
+        )
+    return mbps
+
+
+def screen_edge_hosts(
+    endpoints: list[str],
+    cfg: Config,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """并发探活 + 延迟筛选（<= max_edge_latency_ms）+ 下载测速（>= min_edge_speed_mbps）。"""
+    if not endpoints:
+        return [], []
+    alive_candidates: list[tuple[str, int, int]] = []
+    failed_dead = 0
+    failed_latency = 0
+    workers = min(16, max(1, len(endpoints)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(probe_one_edge, ep, cfg.edge_probe_timeout) for ep in endpoints]
+        for fut in as_completed(futures):
+            ep, port, ok, ms = fut.result()
+            if not ok or ms is None:
+                failed_dead += 1
+                continue
+            if cfg.max_edge_latency_ms > 0 and ms > cfg.max_edge_latency_ms:
+                failed_latency += 1
+                continue
+            alive_candidates.append((ep, port, ms))
+
+    alive_candidates.sort(key=lambda x: x[2])
+    log(
+        "EDGE POOL",
+        f"延迟与可用性筛选 (<= {cfg.max_edge_latency_ms or '不限'}ms): "
+        f"候选 {len(endpoints)} -> 通过 {len(alive_candidates)} "
+        f"(不可用 {failed_dead}, 超延迟淘汰 {failed_latency})",
+    )
+    if not alive_candidates:
+        return [], []
+
+    details: list[dict[str, Any]] = []
+    if cfg.edge_speed_test:
+        to_speed = alive_candidates[:30]
+        dropped_speed = 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            fmap = {
+                pool.submit(probe_edge_speed, ep, max(cfg.edge_probe_timeout, 6.0), cfg.edge_speed_bytes): (ep, port, ms)
+                for ep, port, ms in to_speed
+            }
+            for fut in as_completed(fmap):
+                ep, port, ms = fmap[fut]
+                mbps = fut.result()
+                if mbps is None or (cfg.min_edge_speed_mbps > 0 and mbps < cfg.min_edge_speed_mbps):
+                    dropped_speed += 1
+                    continue
+                details.append({"endpoint": ep, "port": port, "latency_ms": ms, "speed_mbps": mbps})
+        log(
+            "EDGE POOL",
+            f"下载速率筛选 (>= {cfg.min_edge_speed_mbps:.1f} Mbps): "
+            f"测速 {len(to_speed)} -> 通过 {len(details)} (低速/测速失败淘汰 {dropped_speed})",
+        )
+    else:
+        for ep, port, ms in alive_candidates:
+            details.append({"endpoint": ep, "port": port, "latency_ms": ms, "speed_mbps": None})
+
+    details.sort(key=lambda d: (-(d["speed_mbps"] or 0.0), d["latency_ms"], d["endpoint"]))
+    d_443 = [d for d in details if d["port"] == 443]
+    d_other = [d for d in details if d["port"] != 443]
+    interleaved_details: list[dict[str, Any]] = []
+    i = j = 0
+    while i < len(d_443) or j < len(d_other):
+        if i < len(d_443):
+            interleaved_details.append(d_443[i])
+            i += 1
+        if j < len(d_other):
+            interleaved_details.append(d_other[j])
+            j += 1
+
+    return [d["endpoint"] for d in interleaved_details], interleaved_details
+
+
+def resolve_edge_hosts_with_details(
+    cfg: Config, session: requests.Session
+) -> tuple[list[str], int, list[dict[str, Any]]]:
+    """返回 (可用优选入口列表, 合并去重后的总候选入口数, 测速明细)。"""
     api_endpoints = fetch_optimal_endpoints(cfg, session)
     combined: list[str] = []
     seen: set[str] = set()
@@ -1100,11 +1312,21 @@ def resolve_edge_hosts(cfg: Config, session: requests.Session) -> tuple[list[str
         f"入口地址池: 静态/配置 {len(cfg.edge_hosts)} 个, API {len(api_endpoints)} 个, 合并 {total_candidates} 个",
     )
     if cfg.probe_edges and not _is_loopback_url(cfg.worker_base):
-        probed = probe_edge_hosts(combined, cfg.edge_probe_timeout)
+        probed, details = screen_edge_hosts(combined, cfg)
         if probed:
-            return probed, total_candidates
+            return probed, total_candidates, details
+        log("EDGE POOL", "延迟/测速筛选全部失败，回退仅探活列表")
+        fallback_alive = probe_edge_hosts(combined, cfg.edge_probe_timeout)
+        if fallback_alive:
+            return fallback_alive, total_candidates, []
         log("EDGE POOL", "探活全部失败，回退使用原始合并列表")
-    return combined, total_candidates
+    return combined, total_candidates, []
+
+
+def resolve_edge_hosts(cfg: Config, session: requests.Session) -> tuple[list[str], int]:
+    """返回 (可用优选入口列表, 合并去重后的总候选入口数)。"""
+    active, total, _ = resolve_edge_hosts_with_details(cfg, session)
+    return active, total
 
 
 def get_combined_edge_hosts(cfg: Config, session: requests.Session) -> list[str]:
@@ -1131,6 +1353,7 @@ def build_outputs(
     edge_total: int = 0,
     edge_alive: int = 0,
     worker_requests: int = 0,
+    edge_details: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     available = [r for r in results if r.get("success")]
     countries: dict[str, dict[str, Any]] = {}
@@ -1150,7 +1373,15 @@ def build_outputs(
         group["datacenter"] = sum(1 for n in group["nodes"] if n.get("residential") == "datacenter")
         group["unknown"] = group["count"] - group["residential"] - group["datacenter"]
         group["nodes"].sort(
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0)
+            key=lambda n: (
+                n.get("residential") != "residential",
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+                n.get("ping") is None,
+                n.get("ping") or 0,
+                -(n.get("speed_bps") or 0),
+                n.get("host") or "",
+            )
         )
 
     stats = {
@@ -1176,6 +1407,7 @@ def build_outputs(
         "worker_host": worker_host,
         "duration_s": round(duration_s, 1),
         "stats": stats,
+        "edge_details": edge_details or [],
         "countries": countries,
     }
 
@@ -1195,7 +1427,15 @@ def build_nodes_text(data: dict[str, Any], edge_hosts: list[str], cfg: Config) -
         name = COUNTRY_ZH.get(code) or group.get("name") or code
         nodes = sorted(
             group["nodes"],
-            key=lambda n: (n.get("residential") != "residential", n.get("latency_ms") is None, n.get("latency_ms") or 0),
+            key=lambda n: (
+                n.get("residential") != "residential",
+                n.get("latency_ms") is None,
+                n.get("latency_ms") or 0,
+                n.get("ping") is None,
+                n.get("ping") or 0,
+                -(n.get("speed_bps") or 0),
+                n.get("host") or "",
+            ),
         )
         residential = [n for n in nodes if n.get("residential") == "residential"]
         others = [n for n in nodes if n.get("residential") != "residential"]
@@ -1262,6 +1502,24 @@ def atomic_write_text(path: str, text: str) -> None:
     os.replace(temp_path, path)
 
 
+def build_cf_ips_text(edge_hosts: list[str], edge_details: list[dict[str, Any]] | None = None) -> str:
+    """生成可直接导入 CM edgetunnel 优选列表的纯净 Cloudflare IP/域名清单。"""
+    if edge_details:
+        lines: list[str] = []
+        for idx, item in enumerate(edge_details, start=1):
+            ep = item["endpoint"]
+            ms = item.get("latency_ms")
+            mbps = item.get("speed_mbps")
+            suffix_parts = [f"CF优选-{idx:02d}"]
+            if ms is not None:
+                suffix_parts.append(f"{ms}ms")
+            if mbps is not None:
+                suffix_parts.append(f"{mbps:.1f}Mbps")
+            lines.append(f"{ep}#{'-'.join(suffix_parts)}")
+        return "\n".join(lines) + ("\n" if lines else "")
+    return "\n".join(f"{ep}#CF优选-{idx:02d}" for idx, ep in enumerate(edge_hosts, start=1)) + ("\n" if edge_hosts else "")
+
+
 def write_outputs(
     data: dict[str, Any], cfg: Config, edge_hosts: list[str]
 ) -> tuple[str, str, str, str]:
@@ -1269,8 +1527,10 @@ def write_outputs(
     data_path = os.path.join(cfg.public_dir, "data.json")
     html_path = os.path.join(cfg.public_dir, "index.html")
     nodes_path = os.path.join(cfg.public_dir, "nodes.txt")
+    cf_ips_path = os.path.join(cfg.public_dir, "cf_ips.txt")
 
     nodes_text = build_nodes_text(data, edge_hosts, cfg)
+    cf_ips_text = build_cf_ips_text(edge_hosts, data.get("edge_details"))
     data["stats"]["exported_nodes"] = len([line for line in nodes_text.splitlines() if line.strip()])
 
     atomic_write_text(data_path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
@@ -1288,6 +1548,7 @@ def write_outputs(
         )
     atomic_write_text(html_path, html)
     atomic_write_text(nodes_path, nodes_text)
+    atomic_write_text(cf_ips_path, cf_ips_text)
     return data_path, html_path, nodes_path, nodes_text
 
 
@@ -1363,7 +1624,19 @@ def main() -> None:
 
     unique_nodes = prioritize(dedupe_nodes(sstp_nodes))
     total_unique = len(unique_nodes)
-    if cfg.max_check_nodes > 0 and total_unique > cfg.max_check_nodes:
+    unique_nodes, dropped_meta = filter_sstp_candidates(unique_nodes, cfg)
+    if dropped_meta["ping"] or dropped_meta["speed"]:
+        log(
+            "VPN GATE",
+            f"源指标过滤 (Ping<={cfg.max_node_ping_ms}ms, Speed>={cfg.min_node_speed_mbps:.1f}Mbps): "
+            f"剩余 {len(unique_nodes)} / {total_unique} (高延迟淘汰 {dropped_meta['ping']}, 低速率淘汰 {dropped_meta['speed']})",
+        )
+    if cfg.tcp_precheck and unique_nodes:
+        before_tcp = len(unique_nodes)
+        unique_nodes = precheck_tcp_nodes(unique_nodes, timeout=cfg.tcp_precheck_timeout, concurrency=32)
+        log("VPN GATE", f"TCP 直连预检 ({cfg.tcp_precheck_timeout}s): {before_tcp} -> {len(unique_nodes)} 可连通")
+
+    if cfg.max_check_nodes > 0 and len(unique_nodes) > cfg.max_check_nodes:
         unique_nodes = unique_nodes[: cfg.max_check_nodes]
         log(
             "VPN GATE",
@@ -1371,13 +1644,22 @@ def main() -> None:
             f"(按额度上限截取前 {len(unique_nodes)} 个优质候选)",
         )
     else:
-        log("VPN GATE", f"合并原始节点 {raw_count}, SSTP {sstp_count}, 双重去重后 {total_unique}")
+        log("VPN GATE", f"合并原始节点 {raw_count}, SSTP {sstp_count}, 双重去重后 {total_unique}, 待检 {len(unique_nodes)}")
 
     log("CLOUDFLARE WORKER", f"提交检测: {len(unique_nodes)}")
 
     check_started = time.time()
     results, timed_out = check_all(unique_nodes, worker_session, cfg)
     elapsed = time.time() - check_started
+
+    filtered_slow = 0
+    if cfg.max_check_latency_ms > 0:
+        for r in results:
+            if r.get("success") and r.get("latency_ms") is not None and r["latency_ms"] > cfg.max_check_latency_ms:
+                r["success"] = False
+                r["status"] = "failed"
+                r["error"] = f"latency {r['latency_ms']}ms > {cfg.max_check_latency_ms}ms (filtered_slow)"
+                filtered_slow += 1
 
     success = [r for r in results if r.get("success")]
     failed = [r for r in results if not r.get("success")]
@@ -1387,7 +1669,7 @@ def main() -> None:
 
     log(
         "CLOUDFLARE WORKER",
-        f"成功 {len(success)}, 失败 {len(failed)}（Worker 异常 {len(worker_errors)}）, "
+        f"成功 {len(success)}, 失败 {len(failed)}（慢节点淘汰 {filtered_slow}, Worker 异常 {len(worker_errors)}）, "
         f"实际消耗 Worker 请求 {worker_requests} 次（占免费日额 {quota_pct:.2f}%）, 用时 {elapsed:.1f}s",
     )
 
@@ -1405,7 +1687,7 @@ def main() -> None:
             "本次不发布（保留上一次产物）；确认无误可调低 MIN_SUCCESS_RATIO",
         )
 
-    edge_hosts, edge_total = resolve_edge_hosts(cfg, api_session)
+    edge_hosts, edge_total, edge_details = resolve_edge_hosts_with_details(cfg, api_session)
     edge_alive = len(edge_hosts)
 
     worker_host = urlsplit(cfg.worker_base).netloc or "unknown"
@@ -1420,6 +1702,7 @@ def main() -> None:
         edge_total=edge_total,
         edge_alive=edge_alive,
         worker_requests=worker_requests,
+        edge_details=edge_details,
     )
 
     data_path, html_path, nodes_path, nodes_text = write_outputs(data, cfg, edge_hosts)
