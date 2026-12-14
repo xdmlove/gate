@@ -6,7 +6,7 @@ name: VPN Gate Node Check
 
 on:
   schedule:
-    - cron: '0 */2 * * *'
+    - cron: '0 * * * *'
   workflow_dispatch:
     inputs:
       max_nodes:
@@ -65,7 +65,13 @@ jobs:
           CHECK_TIMEOUT: ${{ github.event.inputs.timeout || '25' }}
           MAX_CHECK_NODES: ${{ github.event.inputs.max_nodes || '150' }}
           CHECK_RETRIES: '1'
-          EDGE_PER_NODE: '3'
+          EDGE_PER_NODE: '2'
+          EDGE_HOSTS: "104.17.110.212:443,104.19.51.28:443,172.66.3.60:443,104.19.39.24:443,172.67.163.114:443,104.16.242.111:443,104.17.140.138:443,162.159.47.226:443,172.64.67.34:443,104.18.42.179:443,104.19.42.21:443,104.17.22.40:443,172.67.163.83:443,172.66.208.215:443,104.18.32.7:443"
+          MAX_EDGE_LATENCY_MS: '200'
+          MIN_EDGE_SPEED_MBPS: '10'
+          MAX_NODE_PING_MS: '200'
+          MIN_NODE_SPEED_MBPS: '10'
+          MAX_CHECK_LATENCY_MS: '3500'
           MIN_SUCCESS_RATIO: '0'
         run: python vpngate.py
 
@@ -135,4 +141,5 @@ jobs:
       - name: Show site URL
         run: |
           echo "订阅地址：https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/nodes.txt"
+          echo "优选 IP： https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/cf_ips.txt"
           echo "仪表盘：  https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/"
