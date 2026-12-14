@@ -1058,7 +1058,7 @@ def probe_one_edge(endpoint: str, timeout: float) -> tuple[str, int, bool, int |
     host, port = split_host_port(endpoint, 443)
     is_ip = _is_ip_literal(host)
     # 使用入口自身域名做 SNI/Host 校验（不能使用 workers.dev，否则第三方 CF 域会拒绝 SNI）
-    sni = None if is_ip else host
+    sni = "cloudflare.com" if is_ip else host
     req_host = "cloudflare.com" if is_ip else host
     req = (
         f"GET /cdn-cgi/trace HTTP/1.1\r\n"
