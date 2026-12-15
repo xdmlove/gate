@@ -22,9 +22,17 @@ HOSTMONIT_URL = "https://addressesapi.090227.xyz/CloudFlareYes"
 SPEED_TOP_URL = "https://addressesapi.090227.xyz/ip.164746.xyz"
 
 DYNAMIC_FALLBACKS = [
-    ("cf.090227.xyz", 443, "电信动态优选域-01"),
-    ("cloudflare.182682.xyz", 443, "WeTest优选域-02"),
+    ("cf.090227.xyz", 443, "新加坡-动态优选域-01"),
+    ("cloudflare.182682.xyz", 443, "新加坡-WeTest优选域-02"),
 ]
+
+ALLOWED_COLOS = {"SIN", "NRT", "KIX", "TPE"}
+COLO_REGION_LABEL = {
+    "SIN": "新加坡",
+    "NRT": "日本",
+    "KIX": "日本",
+    "TPE": "台湾",
+}
 
 _IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 _HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
@@ -75,8 +83,11 @@ def collect_wetest_ct(max_rtt_ms: float = 200.0) -> list[tuple[str, int, str]]:
                     continue
                 if loss != 0 or rtt > max_rtt_ms:
                     continue
-                colo = re.sub(r"[^A-Za-z0-9]", "", str(entry.get("colo") or group)) or group
-                remark = f"电信-{colo}-{int(round(rtt))}ms"
+                colo = re.sub(r"[^A-Za-z0-9]", "", str(entry.get("colo") or group)).upper()
+                if colo not in ALLOWED_COLOS:
+                    continue
+                region = COLO_REGION_LABEL[colo]
+                remark = f"{region}-电信-{colo}-{int(round(rtt))}ms"
                 items.append((rtt, ip, 443, remark))
     except Exception as exc:  # noqa: BLE001
         print(f"[WARN] WeTest API fetch failed: {exc}")
@@ -95,7 +106,7 @@ def collect_cf090227_ct() -> list[tuple[str, int, str]]:
                 continue
             idx += 1
             host, port = parsed
-            out.append((host, port, f"电信优选-{idx:02d}"))
+            out.append((host, port, f"新加坡-电信优选-{idx:02d}"))
     except Exception as exc:  # noqa: BLE001
         print(f"[WARN] cf.090227.xyz/ct fetch failed: {exc}")
     return out
@@ -120,10 +131,10 @@ def collect_hostmonit_ct() -> list[tuple[str, int, str]]:
             upper = remark_raw.upper()
             if "CT" in upper or "电信" in remark_raw:
                 ct_idx += 1
-                ct_lines.append((host, port, f"HostMonit电信-{ct_idx:02d}"))
+                ct_lines.append((host, port, f"新加坡-HostMonit-{ct_idx:02d}"))
             elif "DEFAULT" in upper:
                 def_idx += 1
-                default_lines.append((host, port, f"HostMonit优选-{def_idx:02d}"))
+                default_lines.append((host, port, f"新加坡-HostMonit优选-{def_idx:02d}"))
     except Exception as exc:  # noqa: BLE001
         print(f"[WARN] HostMonit fetch failed: {exc}")
     return ct_lines if ct_lines else default_lines[:5]
@@ -142,7 +153,7 @@ def collect_speed_top() -> list[tuple[str, int, str]]:
                 continue
             host, port = parsed
             raw_remark = line.split("#", 1)[1] if "#" in line else "Top"
-            remark = _clean_remark(f"极速电信-{raw_remark}")
+            remark = _clean_remark(f"新加坡-极速电信-{raw_remark}")
             out.append((host, port, remark))
     except Exception as exc:  # noqa: BLE001
         print(f"[WARN] ip.164746.xyz fetch failed: {exc}")

@@ -390,6 +390,7 @@ class Config:
     max_check_latency_ms: int = 3500
     tcp_precheck: bool = True
     tcp_precheck_timeout: float = 2.0
+    allowed_countries: tuple[str, ...] = ()
 
     @classmethod
     def load(cls) -> "Config":
@@ -448,6 +449,11 @@ class Config:
             max_check_latency_ms=_env_int("MAX_CHECK_LATENCY_MS", 0 if is_local_test else 3500, minimum=0),
             tcp_precheck=_env_bool("TCP_PRECHECK", not is_local_test),
             tcp_precheck_timeout=_env_float("TCP_PRECHECK_TIMEOUT", 2.0, minimum=0.5),
+            allowed_countries=tuple(
+                c.strip().upper()
+                for c in os.environ.get("ALLOWED_COUNTRIES", "").split(",")
+                if c.strip()
+            ),
         )
 
 
@@ -774,10 +780,14 @@ def prioritize(nodes: list[Node]) -> list[Node]:
 
 
 def filter_sstp_candidates(nodes: list[Node], cfg: Config) -> tuple[list[Node], dict[str, int]]:
-    """根据延迟上限和下载速率下限预淘汰低质 SSTP 候选节点。"""
+    """根据国家白名单、延迟上限和下载速率下限预淘汰 SSTP 候选节点。"""
     kept: list[Node] = []
-    dropped = {"ping": 0, "speed": 0}
+    dropped = {"country": 0, "ping": 0, "speed": 0}
+    allowed = {c.upper() for c in cfg.allowed_countries if c}
     for node in nodes:
+        if allowed and (node.country_code or "").upper() not in allowed:
+            dropped["country"] += 1
+            continue
         if cfg.max_node_ping_ms > 0 and node.ping is not None and node.ping > cfg.max_node_ping_ms:
             dropped["ping"] += 1
             continue
@@ -1625,11 +1635,11 @@ def main() -> None:
     unique_nodes = prioritize(dedupe_nodes(sstp_nodes))
     total_unique = len(unique_nodes)
     unique_nodes, dropped_meta = filter_sstp_candidates(unique_nodes, cfg)
-    if dropped_meta["ping"] or dropped_meta["speed"]:
+    if dropped_meta["country"] or dropped_meta["ping"] or dropped_meta["speed"]:
         log(
             "VPN GATE",
-            f"源指标过滤 (Ping<={cfg.max_node_ping_ms}ms, Speed>={cfg.min_node_speed_mbps:.1f}Mbps): "
-            f"剩余 {len(unique_nodes)} / {total_unique} (高延迟淘汰 {dropped_meta['ping']}, 低速率淘汰 {dropped_meta['speed']})",
+            f"源指标过滤 (国家={','.join(cfg.allowed_countries) or '不限'}, Ping<={cfg.max_node_ping_ms}ms, Speed>={cfg.min_node_speed_mbps:.1f}Mbps): "
+            f"剩余 {len(unique_nodes)} / {total_unique} (非目标地区淘汰 {dropped_meta['country']}, 高延迟淘汰 {dropped_meta['ping']}, 低速率淘汰 {dropped_meta['speed']})",
         )
     if cfg.tcp_precheck and unique_nodes:
         before_tcp = len(unique_nodes)
