@@ -72,6 +72,7 @@ jobs:
           MAX_NODE_PING_MS: '200'
           MIN_NODE_SPEED_MBPS: '10'
           MAX_CHECK_LATENCY_MS: '3500'
+          ALLOWED_COUNTRIES: 'JP,TW,SG'
           MIN_SUCCESS_RATIO: '0'
         run: python vpngate.py
 
